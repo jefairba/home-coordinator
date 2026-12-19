@@ -1,6 +1,7 @@
 // The hub server. It serves the web app and keeps the Home Assistant token on the server side:
 //   /            the app (app/web)
-//   /src/...     optional House map cards (src/), when the build includes them
+//   /src/...     optional House map cards: from the custom cards folder (Settings > Rooms), else src/ when the build includes them
+//   /cards-info  the custom cards folder and the .js files found in it: { dir, defaultDir, exists, error, files:[{name,v,size}] }
 //   /ha          a WebSocket to HA. The server signs in to HA itself; the browser never sees the token.
 //   /api/...     HA's own image paths (album art, camera stills), fetched with the token. GET only.
 //   /cal         the family calendar from the hub's own calendar feeds: ?from=YYYY-MM-DD&to=YYYY-MM-DD
@@ -19,7 +20,7 @@
 // Every path the web app asks for is relative, so it works under the ingress prefix as well as at /.
 import { IN_HA_APP } from './options.mjs';
 import http from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -35,6 +36,44 @@ const HERE = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = resolve(HERE, '..');
 const WEB = join(HERE, 'web');
 const SRC = join(ROOT, 'src');
+// Your own House map cards (house-os-card.js, house-os-power-card.js and any other .js card), kept in a folder outside
+// the app so a house's drawing never has to be in the app's code. The folder is a setting (Settings > Rooms, "Custom
+// cards folder"); empty means the default below. In the HA app it must be under /share, the only folder the app can
+// see. The files are read on every page load, so editing one needs no update and no restart.
+const DEFAULT_CARDS = process.env.CARDS_DIR || (IN_HA_APP ? '/share/home-coordinator/cards' : '');
+const CARD_NAME = /^[\w.-]+\.js$/;
+const CARD_MAX = 2_000_000;
+async function cardsDir() {
+  const asked = String((await settings.load())?.settings?.cardsDir || '').trim();
+  const dir = asked ? resolve(asked) : DEFAULT_CARDS ? resolve(DEFAULT_CARDS) : '';
+  if (!dir) return { dir: '', error: '' };
+  if (IN_HA_APP && dir !== '/share' && !dir.startsWith('/share/')) return { dir, error: 'The folder has to be inside /share, the only place this app can see.' };
+  try {
+    const real = await realpath(dir);
+    if (IN_HA_APP && real !== '/share' && !real.startsWith('/share/')) return { dir, error: 'The folder has to be inside /share, the only place this app can see.' };
+    return { dir, real, error: '' };
+  } catch { return { dir, real: '', error: '' }; }   // not there (yet): nothing to load, not an error
+}
+// One card file: a plain *.js name, a regular file, not too big, and (after links are followed) still inside the folder.
+async function cardFile(c, name) {
+  if (!c.real || !CARD_NAME.test(name)) return null;
+  try {
+    const real = await realpath(join(c.real, name));
+    if (!real.startsWith(c.real + sep)) return null;
+    const st = await stat(real);
+    return st.isFile() && st.size <= CARD_MAX ? { path: real, st } : null;
+  } catch { return null; }
+}
+async function cardsInfo() {
+  const c = await cardsDir();
+  const files = [];
+  if (c.real && !c.error) {
+    let names = [];
+    try { names = (await readdir(c.real)).filter((n) => CARD_NAME.test(n)).sort().slice(0, 50); } catch {}
+    for (const n of names) { const f = await cardFile(c, n); if (f) files.push({ name: n, v: Math.round(f.st.mtimeMs), size: f.st.size }); }
+  }
+  return { dir: c.dir, defaultDir: DEFAULT_CARDS, exists: !!c.real, error: c.error, files };
+}
 const DEV = join(ROOT, 'dev');
 const PORT = Number(process.env.PORT || 8787);
 const HA_URL = IN_HA_APP ? 'http://supervisor/core' : (process.env.HA_URL || 'http://homeassistant.local:8123').replace(/\/$/, '');
@@ -234,7 +273,12 @@ async function handle(req, res, ingress) {
   if (path === '/health') return send(res, 200, 'ok');
   if (path === '/cal') return calRoute(req, res, url);
   if (path.startsWith('/api/')) return proxyImage(req, res, path);
-  if (path.startsWith('/src/')) return sendFile(res, SRC, path.slice(5));
+  if (path === '/cards-info') return json(res, 200, await cardsInfo());
+  if (path.startsWith('/src/')) {
+    const name = path.slice(5), f = await cardFile(await cardsDir(), name);
+    if (f) { res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' }); return res.end(await readFile(f.path)); }
+    return sendFile(res, SRC, name);
+  }
   if (DEV_MODE && path.startsWith('/dev-ics/')) { const { devIcs } = await import('./dev-family.mjs'); res.writeHead(200, { 'content-type': 'text/calendar' }); return res.end(devIcs(path.slice(9))); }
   if (path.startsWith('/dev/')) return DEV_MODE ? sendFile(res, DEV, path.slice(5)) : send(res, 404, 'not found');
   return sendFile(res, WEB, path === '/' ? 'index.html' : path.slice(1));

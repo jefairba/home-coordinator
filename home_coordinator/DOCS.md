@@ -44,6 +44,15 @@ Music Assistant keeps favorites per user. Type your Music Assistant user name in
 
 For everyone else in the house: in Music Assistant > Settings > Users, add a user for each person. To give someone their own Spotify, add Spotify again as another music provider signed in to their account, then set that user's provider filter to it (and remove it from the others). Put their user names in **More Music Assistant users**. The Music tab then shows "Listening as" buttons; heart favorites in Music Assistant while signed in as that person.
 
+## Your own House map card (optional)
+
+The House tab can show a custom map card instead of room cards or the floor plan. Put `house-os-card.js` (and
+optionally `house-os-power-card.js`, or other `.js` cards) in `/share/home-coordinator/cards/`, then pick **3D map** under
+Settings > Rooms. To keep them somewhere else, change **Custom cards folder** on that same page (any folder inside
+`/share`). The files are read from that folder every time the page loads, so you can edit one and just reload; there
+is nothing to update or restart. Settings lists the files it found and whether each one loaded. The cards stay on your
+Home Assistant; they aren't part of the app. Only put files there that you trust, because they run inside the page.
+
 ## Moving a hub that ran elsewhere
 
 Before the first start, put `family.json`, `recipes.json`, `settings.json`, `secrets.json` and `pairing.json` from the old hub in `/share/home-coordinator/import/`

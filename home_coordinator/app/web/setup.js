@@ -49,7 +49,7 @@ export function setupModule(ctx) {
     return true;
   }
   // The 3D map card loads after the first draw (0.9.11); a guess made before it loaded couldn't offer the map.
-  function cardsLoaded() { if (S.guessed && mapFits() && S.s.houseView !== 'map') { S.s.houseView = 'map'; applySettings(S.s); } }
+  function cardsLoaded(info, results) { S.cardsInfo = info || null; S.cardsResults = results || []; if (S.guessed && mapFits() && S.s.houseView !== 'map') { S.s.houseView = 'map'; applySettings(S.s); } }
   function changed() {
     S.guessed = false; S.edits = (S.edits || 0) + 1;
     applySettings(S.s);
@@ -170,6 +170,20 @@ export function setupModule(ctx) {
     plan: '<svg viewBox="0 0 120 64"><rect x="10" y="4" width="46" height="34"/><rect x="56" y="4" width="54" height="22" class="lit"/><rect x="56" y="26" width="28" height="34"/><rect x="84" y="26" width="26" height="34"/><rect x="10" y="38" width="46" height="22"/></svg>',
     map: '<svg viewBox="0 0 120 64"><path d="M60 6 106 24 60 42 14 24Z" class="lit"/><path d="M14 24v18l46 18V42Z"/><path d="M106 24v18L60 60V42Z"/></svg>',
   };
+  // The custom cards folder (1.0.4): where your own House map cards are read from, fresh on every page load.
+  function cardsBlock() {
+    const i = S.cardsInfo, dir = S.s.cardsDir || '', shown = dir || i?.defaultDir || '';
+    const res = new Map((S.cardsResults || []).map((r) => [r.name, r]));
+    const note = !i ? 'Not checked yet.'
+      : i.error ? `<b>${esc(i.error)}</b>`
+      : !i.dir ? 'No folder is set.'
+      : !i.exists ? `There is no folder at <code>${esc(i.dir)}</code> yet. Create it (the Pi's Terminal &amp; SSH app can: <code>mkdir -p ${esc(i.dir)}</code>), put your card files in it, then press Reload.`
+      : !i.files.length ? `Looking in <code>${esc(i.dir)}</code>. No .js files in it yet.`
+      : `Looking in <code>${esc(i.dir)}</code>:<ul class="clist">${i.files.map((f) => { const r = res.get(f.name); return `<li>${esc(f.name)} <span class="muted">${r ? (r.ok ? '✓ loaded' : '✗ ' + esc(r.error || "couldn't load")) : ''}</span></li>`; }).join('')}</ul>`;
+    return block('Custom cards folder', `Your own House map cards (such as <code>house-os-card.js</code>) are read from this folder every time the page loads, so changing a file needs no update. It must be inside <code>/share</code>. Only put files here that you trust: they run inside this page.`,
+      `<div class="askrow"><input id="scardsdir" value="${esc(dir)}" placeholder="${esc(i?.defaultDir || '/share/…/cards')}" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="pill dark" data-act="s-cardsdir">Save and reload</button></div>`
+      + `<div class="shint">${note}</div><div class="btns"><button class="pill" data-act="s-cardsreload">Reload</button>${dir ? '<button class="pill" data-act="s-cardsdefault">Use the default folder</button>' : ''}</div>`);
+  }
   function roomsSection() {
     const v = S.s.houseView, fits = mapFits() || v === 'map';
     const drawn = plan.hasPlan();
@@ -180,11 +194,11 @@ export function setupModule(ctx) {
     ];
     const cards = opts.map(([k, n, text]) => `<button class="vopt ${v === k ? 'on' : ''}" data-act="s-house" data-v="${k}">${VIEW_PICS[k]}<span class="vname"><b>${n}</b>${v === k ? '<i>✓ Picked</i>' : ''}</span><span class="muted">${text}</span></button>`).join('');
     const views = block('How the House tab shows your rooms', 'Pick one. You can switch any time.', `<div class="vopts">${cards}</div>`);
-    if (v === 'map') return views + block('3D map', 'Home Coordinator found the 3D model made for this house and picked it, so there is nothing to set up here. To use your own drawing or room cards instead, pick Floor plan or Room cards above.', '');
-    if (v === 'plan') return views + (plan.started() && !drawn ? '<p class="shint">Until a room is drawn, the House tab keeps showing room cards.</p>' : '') + plan.editor();
+    if (v === 'map') return views + cardsBlock() + block('3D map', 'Home Coordinator found the 3D model made for this house and picked it, so there is nothing to set up here. To use your own drawing or room cards instead, pick Floor plan or Room cards above.', '');
+    if (v === 'plan') return views + (plan.started() && !drawn ? '<p class="shint">Until a room is drawn, the House tab keeps showing room cards.</p>' : '') + plan.editor() + cardsBlock();
     const areas = ha.areas.slice().sort((a, b) => a.name.localeCompare(b.name));
     const counts = (a) => { const n = Object.keys(ha.states).filter((id) => id.startsWith('light.') && areaId(id) === a && !isGroup(st(id))).length; return n ? `${n} light${n > 1 ? 's' : ''}` : 'No lights'; };
-    return views + block('Rooms that get a card', 'Rooms are Home Assistant areas. To add or rename one, go to Home Assistant\'s Settings &gt; Areas, labels &amp; zones, and put devices in it. It shows up here on its own.',
+    return views + cardsBlock() + block('Rooms that get a card', 'Rooms are Home Assistant areas. To add or rename one, go to Home Assistant\'s Settings &gt; Areas, labels &amp; zones, and put devices in it. It shows up here on its own.',
       areas.length ? multi('rooms', areas.map((a) => a.area_id), { label: areaName, subText: counts }) : '<p class="fine">Home Assistant has no areas yet. Add some under Settings &gt; Areas, labels &amp; zones.</p>');
   }
   function speakersSection() {
@@ -340,6 +354,9 @@ export function setupModule(ctx) {
       }
       case 's-other': S.showOther = !S.showOther; render(); return true;
       case 's-house': s.houseView = d.v; changed(); return true;
+      case 's-cardsdir': { s.cardsDir = document.getElementById('scardsdir')?.value.trim() || ''; S.edits = (S.edits || 0) + 1; await save(); location.reload(); return true; }
+      case 's-cardsdefault': { s.cardsDir = ''; S.edits = (S.edits || 0) + 1; await save(); location.reload(); return true; }
+      case 's-cardsreload': location.reload(); return true;
       case 's-muser': s.musicUser = document.getElementById('smuser')?.value.trim() || ''; changed(); return true;
       case 's-person': await ctx.addPerson(d.name); render(); return true;
       case 's-feature': {

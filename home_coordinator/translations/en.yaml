@@ -1,0 +1,15 @@
+configuration:
+  require_pairing:
+    name: Tablets pair first
+    description: A browser on your network has to enter a code from the Tablets page once before it can open Home Coordinator. Leave this on.
+  anthropic_api_key:
+    name: Anthropic API key (recipes)
+    description: Optional. Turns on the Recipes tab. Get a key at console.anthropic.com.
+  music_assistant_user:
+    name: Music Assistant user (music)
+    description: Optional. Your user name in Music Assistant (Music Assistant > Settings > your profile). Music Assistant keeps favorites per user, so the Music tab shows this user's favorites and services.
+  music_assistant_users:
+    name: More Music Assistant users (music)
+    description: Optional. Everyone else's Music Assistant user names. With two or more users, the Music tab shows "Listening as" buttons to switch whose favorites, playlists and search it uses.
+network:
+  8787/tcp: Tablet page on your network (tablets pair once)

@@ -1,0 +1,18 @@
+{
+  "name": "home-coordinator",
+  "version": "0.11.11",
+  "private": true,
+  "type": "module",
+  "description": "Home Coordinator: a family hub for a wall tablet, as a Home Assistant app",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "ical.js": "^2.2.1",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

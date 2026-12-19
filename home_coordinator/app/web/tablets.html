@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tablets · Home Coordinator</title>
+<style>
+  body { margin: 0; background: #26303A; color: #F3F5F7; font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 28px 20px; }
+  h1 { font-size: 26px; margin: 0 0 6px; } h2 { font-size: 18px; margin: 28px 0 10px; }
+  p { color: #C9D2DB; margin: 0 0 12px; }
+  .code { font-size: 44px; letter-spacing: .3em; font-weight: 700; margin: 10px 0; }
+  .row { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; border-top: 1px solid #3B4651; }
+  .small { color: #9AA6B2; font-size: 14px; }
+  button { font: inherit; padding: 8px 14px; border-radius: 10px; border: 1px solid #56636F; background: #1C242C; color: inherit; }
+  a { color: #F2B544; }
+</style>
+</head>
+<body>
+<main>
+  <a href="./">‹ Home Coordinator</a>
+  <h1>Tablets</h1>
+  <div id="out">Loading…</div>
+</main>
+<script>
+const out = document.getElementById('out');
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const day = (t) => t ? new Date(t).toLocaleDateString() : '';
+async function post(path, body) {
+  await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) });
+  load();
+}
+async function load() {
+  const d = await (await fetch('tablets')).json();
+  out.innerHTML = `
+    ${d.pairing ? `<p>On the tablet, open <b>${d.host ? `http://${d.host}:${d.port}` : `http://&lt;this Pi's IP address&gt;:${d.port}`}</b>${d.host ? '' : ' (find the IP address under Settings › System › Network)'} and type:</p>
+      <div class="code">${esc(d.code)}</div>
+      <p class="small">A code works once. <button id="nc">New code</button></p>`
+      : '<p>Pairing is off (the require_pairing option), so any browser on your network can open Home Coordinator.</p>'}
+    <h2>Paired tablets</h2>
+    ${d.tablets.length ? d.tablets.map((t) => `<div class="row"><div>${esc(t.name)}<div class="small">Paired ${day(t.pairedAt)} · last seen ${day(t.lastSeen)}</div></div>
+      <button data-id="${esc(t.id)}">Forget</button></div>`).join('') : '<p class="small">None yet.</p>'}`;
+  document.getElementById('nc')?.addEventListener('click', () => post('tablets/new-code'));
+  out.querySelectorAll('button[data-id]').forEach((b) => b.addEventListener('click', () => post('tablets/forget', { id: b.dataset.id })));
+}
+load().catch(() => { out.textContent = "Couldn't reach Home Coordinator."; });
+</script>
+</body>
+</html>

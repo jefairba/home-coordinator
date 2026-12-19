@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.5
+
+- Music "Listening as" now follows your profiles. In Calendar > Profiles, edit a person and type their Music Assistant
+  user name. Everyone who has one gets a "Listening as" button on Music, with their profile name, and favorites,
+  playlists and search switch to that person's Music Assistant account. The app options still work too.
+
 ## 1.0.4
 
 - Your own House map card: Settings > Rooms has a new **Custom cards folder** setting. Card files in that folder

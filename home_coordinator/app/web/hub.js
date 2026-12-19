@@ -6,7 +6,7 @@ import { HA, toSecs, fromSecs } from './ha.js';
 import { CONFIG as C } from './config.js';
 import { setupModule } from './setup.js';
 
-const VERSION = '1.0.4';
+const VERSION = '1.0.5';
 const W = 1080, H = 810;
 const TABS = [['today', '☀︎', 'Today'], ['house', '⌂', 'House'], ['calendar', '▦', 'Calendar'], ['music', '♫', 'Music'],
   ['recipes', '❦', 'Recipes'], ['lists', '✓', 'Lists'], ['timers', '◷', 'Timers'], ['settings', '⚙', 'Settings']];
@@ -318,17 +318,17 @@ async function massEntry() {
 const WHO_KEY = 'homeos.musicUser';
 let massCfgP = null;
 const massCfg = () => (massCfgP ||= fetch('settings').then((r) => r.json())
-  .then((j) => ({ def: j.musicUser || '', users: Array.isArray(j.musicUsers) ? j.musicUsers : (j.musicUser ? [j.musicUser] : []) }))
-  .catch(() => { massCfgP = null; return { def: '', users: [] }; }));
-mass.users = [];
-massCfg().then((c) => { mass.users = c.users; schedule(); });
+  .then((j) => ({ def: j.musicUser || '', users: Array.isArray(j.musicUsers) ? j.musicUsers : (j.musicUser ? [j.musicUser] : []), who: Array.isArray(j.musicWho) ? j.musicWho : [] }))
+  .catch(() => { massCfgP = null; return { def: '', users: [], who: [] }; }));
+mass.users = []; mass.names = {};
+massCfg().then((c) => { mass.users = c.users; mass.names = Object.fromEntries(c.who.map((m) => [m.user, m.name])); schedule(); });
 async function massUser() {
   const c = await massCfg(), mine = localStorage.getItem(WHO_KEY);
   return mine && c.users.includes(mine) ? mine : c.def;
 }
 mass.who = '';
 massUser().then((u) => { mass.who = u; });
-const whoName = (u) => u.charAt(0).toUpperCase() + u.slice(1);
+const whoName = (u) => mass.names[u] || u.charAt(0).toUpperCase() + u.slice(1);
 function setWho(u) {
   localStorage.setItem(WHO_KEY, u); mass.who = u;
   // Everything read so far belongs to the previous person.
@@ -854,6 +854,7 @@ function familySheet() {
     <input id="fpname" value="${esc(s.name)}" placeholder="Name" autocomplete="off">
     <div class="swatches">${PALETTE.map((c) => `<button class="swatch ${s.color === c ? 'on' : ''}" style="background:${c}" data-act="f-pcolor" data-c="${c}"></button>`).join('')}</div>
     <div class="btns"><button class="pill ${s.person ? 'dark' : ''}" data-act="f-pkind" data-v="1">Person</button><button class="pill ${s.person ? '' : 'dark'}" data-act="f-pkind" data-v="0">Label</button></div>
+    ${s.person ? `<input id="fpmuser" value="${esc(s.musicUser || '')}" placeholder="Music Assistant user (optional)" autocomplete="off" autocapitalize="off"><p class="fine">Adds a "Listening as" button on Music for this person.</p>` : ''}
     <div class="btns"><button class="pill dark" data-act="f-psave">Save</button>${s.id ? '<button class="pill" data-act="f-pdelete">Delete</button>' : ''}<button class="pill" data-act="sheet-x">Cancel</button></div></div></div>`;
   if (s.kind === 'f-lunch') {
     const picks = (fam.data?.dishes || []).map((d) => `<button class="pill sm" data-act="f-dish" data-v="${esc(d)}">${esc(d)}</button>`).join('');
@@ -890,10 +891,10 @@ async function familyTap(d) {
     }
     case 'f-remove': if (c) { sheet = { kind: 'f-confirm', title: `Remove ${c.name}?`, text: 'Its events leave the hub. You can add it again later with its link.', yes: 'Remove', then: ['family/calendar-delete', { id: c.id }] }; render(); } return true;
     case 'f-confirm-yes': { const [p, b] = sheet.then; sheet = null; await famPost(p, b); render(); return true; }
-    case 'f-pedit': { const p = profOf(d.id); sheet = { kind: 'f-profile', id: p?.id || '', name: p?.name || '', color: p?.color || PALETTE[1], person: p ? p.person : true }; render(); return true; }
-    case 'f-pcolor': sheet.name = document.getElementById('fpname')?.value ?? sheet.name; sheet.color = d.c; render(); return true;
-    case 'f-pkind': sheet.name = document.getElementById('fpname')?.value ?? sheet.name; sheet.person = d.v === '1'; render(); return true;
-    case 'f-psave': { const name = document.getElementById('fpname')?.value.trim(); if (!name) return true; const s = sheet; sheet = null; await famPost('family/profile', { id: s.id || undefined, name, color: s.color, person: s.person }); render(); return true; }
+    case 'f-pedit': { const p = profOf(d.id); sheet = { kind: 'f-profile', id: p?.id || '', name: p?.name || '', color: p?.color || PALETTE[1], person: p ? p.person : true, musicUser: p?.musicUser || '' }; render(); return true; }
+    case 'f-pcolor': sheet.name = document.getElementById('fpname')?.value ?? sheet.name; sheet.musicUser = document.getElementById('fpmuser')?.value ?? sheet.musicUser; sheet.color = d.c; render(); return true;
+    case 'f-pkind': sheet.name = document.getElementById('fpname')?.value ?? sheet.name; sheet.musicUser = document.getElementById('fpmuser')?.value ?? sheet.musicUser; sheet.person = d.v === '1'; render(); return true;
+    case 'f-psave': { const name = document.getElementById('fpname')?.value.trim(); if (!name) return true; const s = sheet; sheet = null; await famPost('family/profile', { id: s.id || undefined, name, color: s.color, person: s.person, musicUser: s.person ? (document.getElementById('fpmuser')?.value || '').trim() : '' }); massCfgP = null; massCfg().then((c) => { mass.users = c.users; mass.names = Object.fromEntries(c.who.map((m) => [m.user, m.name])); render(); }); render(); return true; }
     case 'f-pdelete': { const s = sheet; sheet = { kind: 'f-confirm', title: `Delete ${s.name}?`, text: 'Calendars linked to this profile lose it, and its hot lunches go too.', yes: 'Delete', then: ['family/profile-delete', { id: s.id }] }; render(); return true; }
     case 'f-pmove': await famPost('family/profile-move', { id: d.id, dir: Number(d.d) }); render(); return true;
     case 'f-lweek': fam.lunchWeek = d.d === '0' ? 0 : fam.lunchWeek + Number(d.d); render(); return true;

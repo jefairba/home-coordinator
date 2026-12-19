@@ -198,8 +198,10 @@ async function settingsRoute(req, res, path, ingress) {
       // musicUser/musicUsers: Music Assistant favorites are per user (0.9.7, 0.9.8 "Listening as"). The user typed in
       // Settings > Speakers wins over the app option and is the default; the option's extra users follow.
       const def = cur?.settings?.musicUser || process.env.MUSIC_USER || '';
-      const musicUsers = [...new Set([def, ...(process.env.MUSIC_USERS || '').split(',')].map((u) => u.trim()).filter(Boolean))];
-      return json(res, 200, { settings: cur?.settings || null, setupDone: !!cur?.setupDone, musicUser: def || musicUsers[0] || '', musicUsers, recipes: await settings.recipesKeyInfo(),
+      // 1.0.5: profiles that name a Music Assistant user are the "Listening as" buttons (musicWho: user, label, colour).
+      const musicWho = await fam.musicProfiles().catch(() => []);
+      const musicUsers = [...new Set([def, ...musicWho.map((m) => m.user), ...(process.env.MUSIC_USERS || '').split(',')].map((u) => u.trim()).filter(Boolean))];
+      return json(res, 200, { settings: cur?.settings || null, setupDone: !!cur?.setupDone, musicUser: def || musicUsers[0] || '', musicUsers, musicWho, recipes: await settings.recipesKeyInfo(),
         providers: settings.PROVIDERS, ingress, inHaApp: IN_HA_APP });
     }
     if (req.method === 'GET' && path.startsWith('/settings/floor-image/')) {

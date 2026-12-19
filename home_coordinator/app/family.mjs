@@ -200,7 +200,7 @@ export function expand(c, masters, from, to) {
 export function categories() {
   const f = fam;
   const cats = [...f.profiles].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-    .map((p) => ({ id: String(p.id), name: p.name, color: p.color, person: !!p.person, avatar: null }));
+    .map((p) => ({ id: String(p.id), name: p.name, color: p.color, person: !!p.person, avatar: null, musicUser: p.musicUser || '' }));
   return [...cats, { id: NONE, name: 'Uncategorized', color: '#CBBCBF', person: false, avatar: null }];
 }
 
@@ -285,8 +285,15 @@ export async function saveProfile(p) {
   let cur = p.id && fam.profiles.find((x) => x.id === String(p.id));
   if (!cur) { cur = { id: `p-${randomUUID().slice(0, 8)}`, order: Math.max(0, ...fam.profiles.map((x) => x.order ?? 0)) + 1, color: '#4A86E7', person: true }; fam.profiles.push(cur); }
   Object.assign(cur, { name, ...(p.color ? { color: p.color } : {}), ...(typeof p.person === 'boolean' ? { person: p.person } : {}) });
+  // 1.0.5: the person's Music Assistant user name, so the Music tab's "Listening as" follows the profiles.
+  if (typeof p.musicUser === 'string') { const u = clean(p.musicUser, 80); if (u) cur.musicUser = u; else delete cur.musicUser; }
   await save();
   return cur;
+}
+// Profiles that name a Music Assistant user, in profile order: [{ user, name, color }].
+export async function musicProfiles() {
+  await family();
+  return [...fam.profiles].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).filter((p) => p.musicUser).map((p) => ({ user: p.musicUser, name: p.name, color: p.color }));
 }
 export async function moveProfile(id, dir) {
   await family();

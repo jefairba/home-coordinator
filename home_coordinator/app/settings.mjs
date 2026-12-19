@@ -69,6 +69,7 @@ export function clean(s) {
     features: Object.fromEntries(FEATURES.map((k) => [k, f[k] !== undefined ? !!f[k] : !['recipes', 'timers', 'lunches'].includes(k)])),
     timers: ids(s.timers).slice(0, 6),
     musicUser: text(s.musicUser, 80),
+    cardsDir: text(s.cardsDir, 200),   // folder of your own House map cards (empty = the default under /share)
     idleSeconds: Math.min(3600, Math.max(30, Number(s.idleSeconds) || 120)),
   };
 }

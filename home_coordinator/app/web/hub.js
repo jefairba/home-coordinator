@@ -6,7 +6,7 @@ import { HA, toSecs, fromSecs } from './ha.js';
 import { CONFIG as C } from './config.js';
 import { setupModule } from './setup.js';
 
-const VERSION = '1.0.3';
+const VERSION = '1.0.4';
 const W = 1080, H = 810;
 const TABS = [['today', '☀︎', 'Today'], ['house', '⌂', 'House'], ['calendar', '▦', 'Calendar'], ['music', '♫', 'Music'],
   ['recipes', '❦', 'Recipes'], ['lists', '✓', 'Lists'], ['timers', '◷', 'Timers'], ['settings', '⚙', 'Settings']];
@@ -1204,9 +1204,21 @@ if (q.get('list')) lists.sel = q.get('list');
 fit();
 // 0.9.11: draw straight away. The House cards load in the background, and a slow or failed load no longer leaves
 // a blank page (the page used to wait for both before drawing anything).
-// The 3D map and Power cards are optional: a build without them (src/ empty) shows room cards or the floor plan.
-Promise.allSettled([import('./src/house-os-card.js'), import('./src/house-os-power-card.js')])
-  .then(() => { cardsReady = true; setup.cardsLoaded(); lastHtml = ''; render(); });
+// The 3D map and Power cards are optional: a build without them shows room cards or the floor plan. They (and any other
+// .js card) come from the custom cards folder on the server (Settings > Rooms), read fresh on every page load. The
+// file's change time goes in the address, so an edited card isn't taken from the browser's cache.
+async function loadCards() {
+  let info = null;
+  try { info = await (await fetch('cards-info', { cache: 'no-store' })).json(); } catch {}
+  const v = new Map((info?.files || []).map((f) => [f.name, f.v]));
+  const names = [...new Set(['house-os-card.js', 'house-os-power-card.js', ...v.keys()])];
+  const results = await Promise.race([
+    Promise.all(names.map((n) => import(`./src/${n}${v.has(n) ? `?v=${v.get(n)}` : ''}`).then(() => ({ name: n, ok: true }), (e) => ({ name: n, ok: false, error: String(e?.message || e) })))),
+    new Promise((r) => setTimeout(() => r([]), 8000)),   // a card that never answers can't hold the page up
+  ]);
+  cardsReady = true; setup.cardsLoaded(info, results); lastHtml = ''; render();
+}
+loadCards();
 await setup.load();
 if (tab === 'timers' && !C.showTimers) tab = 'today';
 openSetup();

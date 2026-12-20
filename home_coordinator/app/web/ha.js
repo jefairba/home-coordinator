@@ -11,12 +11,21 @@ export class HA extends EventTarget {
 
   start() { return this.dev ? this._startDev() : this._connect(); }
 
+  // 1.0.6: the same object until something changes, so a card can tell "nothing new" by identity (a fresh object every
+  // call made the 3D map rebuild itself every second).
   get hass() {
-    return { states: this.states, entities: this.entities, devices: this.devices, connected: this.connected,
+    if (!this._hass) this._hass = { states: this.states, entities: this.entities, devices: this.devices, connected: this.connected,
       callService: (d, s, data) => this.callService(d, s, data), callWS: (m) => this.callWS(m) };
+    return this._hass;
   }
 
-  _changed() { this.dispatchEvent(new Event('change')); }
+  _changed() { this._hass = null; this.dispatchEvent(new Event('change')); }
+
+  // Busy houses send many state changes a second (power sensors). Tell the page once per short burst, not once each.
+  _changedSoon() {
+    if (this._soon) return;
+    this._soon = setTimeout(() => { this._soon = null; this._changed(); }, 60);
+  }
 
   _connect() {
     const ws = new WebSocket(new URL('ha', location.href).href.replace(/^http/, 'ws'));
@@ -36,9 +45,9 @@ export class HA extends EventTarget {
         this.areas = (areas || []).map((a) => ({ area_id: a.area_id, name: a.name, floor_id: a.floor_id || null }));
         this.callWS({ type: 'subscribe_events', event_type: 'state_changed' }, (e) => {
           const { entity_id, new_state } = e.data;
-          if (new_state) this.states = { ...this.states, [entity_id]: new_state };
-          else { const { [entity_id]: _, ...rest } = this.states; this.states = rest; }
-          this._changed();
+          // Changed in place: copying every entity on every event was slow on a Pi. (_changed makes a new hass object.)
+          if (new_state) this.states[entity_id] = new_state; else delete this.states[entity_id];
+          this._changedSoon();
         });
         this._changed();
         return;

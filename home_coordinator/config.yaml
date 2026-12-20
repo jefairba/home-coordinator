@@ -1,5 +1,5 @@
 name: Home Coordinator
-version: "1.0.5"
+version: "1.0.6"
 slug: home_coordinator
 description: A family hub for a wall tablet. Today, calendars, lists, music and a 3D map of the house.
 arch:

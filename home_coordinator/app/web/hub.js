@@ -6,7 +6,7 @@ import { HA, toSecs, fromSecs } from './ha.js';
 import { CONFIG as C } from './config.js';
 import { setupModule } from './setup.js';
 
-const VERSION = '1.0.5';
+const VERSION = '1.0.6';
 const W = 1080, H = 810;
 const TABS = [['today', '☀︎', 'Today'], ['house', '⌂', 'House'], ['calendar', '▦', 'Calendar'], ['music', '♫', 'Music'],
   ['recipes', '❦', 'Recipes'], ['lists', '✓', 'Lists'], ['timers', '◷', 'Timers'], ['settings', '⚙', 'Settings']];
@@ -965,6 +965,8 @@ function fingerUp() { clearTimeout(fingerTimer); fingerTimer = setTimeout(() => 
 stage.addEventListener('pointerdown', () => { fingerDown = true; clearTimeout(fingerTimer); fingerTimer = setTimeout(() => { fingerDown = false; }, 2500); }, { passive: true });
 stage.addEventListener('pointerup', fingerUp, { passive: true });
 stage.addEventListener('pointercancel', fingerUp, { passive: true });
+const hassSent = new WeakMap(), hassAt = new WeakMap();
+let hassTimer = null;
 function render() {
   stage.className = `t-${phase()}`;
   const rail = TABS.filter(([k]) => tabOn(k)).map(([k, icon, name]) => `<div class="tab ${k === tab || (k === 'calendar' && tab === 'family') ? 'on' : ''}" data-act="tab" data-tab="${k}"><b>${icon}</b>${name}</div>`).join('');
@@ -989,7 +991,14 @@ function render() {
       if (railEl.innerHTML !== rail + conn && !fingerDown) railEl.innerHTML = rail + conn;   // don't swap a button mid-tap
       const ck = stage.querySelector('.head .clock'); if (ck.textContent !== clock()) ck.textContent = clock();
     }
-    card.hass = ha.hass;
+    // 1.0.6: give the card new states only when something changed, and at most about twice a second. The page redraws
+    // every second, and handing the card a fresh copy each time made it rebuild the whole map every second.
+    const hv = ha.hass;
+    if (hassSent.get(card) !== hv) {
+      const wait = 450 - (Date.now() - (hassAt.get(card) || 0));
+      if (wait <= 0) { hassSent.set(card, hv); hassAt.set(card, Date.now()); card.hass = hv; }
+      else if (!hassTimer) hassTimer = setTimeout(() => { hassTimer = null; schedule(); }, wait);
+    }
     return;
   }
   const keep = document.activeElement && document.activeElement.id ? { id: document.activeElement.id, v: document.activeElement.value } : null;

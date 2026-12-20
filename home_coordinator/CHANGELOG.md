@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.6
+
+- The 3D map card is much lighter. Home Coordinator used to hand the card a fresh copy of every Home Assistant state
+  once a second, so the map rebuilt itself every second even when nothing had changed, and every state change copied
+  the whole state list. Now the card gets new states only when something changed (at most about twice a second), and
+  bursts of changes are grouped. A Pi should feel noticeably quicker on the House tab.
+
 ## 1.0.5
 
 - Music "Listening as" now follows your profiles. In Calendar > Profiles, edit a person and type their Music Assistant

@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.7
+
+Wake and refresh
+- Waking the iPad no longer shows stale data for a long time. When the page is shown again it checks the connection to
+  Home Assistant right away, and if it died while the iPad slept it reconnects at once (it used to wait for the browser
+  to notice, then wait 3 more seconds). While the screen is on, a light check every 20 seconds catches a dead connection.
+- A reconnect only downloads the current states. The entity, device and area lists are read once (and again after 30
+  minutes), which is most of what a reconnect used to cost on a Pi.
+- On wake the calendar, forecast, groceries and the open list are re-read immediately, instead of waiting for their
+  10 and 30 minute timers (the iPad pauses timers while it sleeps).
+- The server drops browsers that went to sleep without saying goodbye, so a sleeping iPad no longer keeps a Home Assistant
+  connection busy.
+- Settings > Connection shows how the last few wakes went (check, connect, states, time until the screen was refreshed).
+
+Music
+- Music refreshes by itself: a new Spotify account, favorite, playlist or "Listening as" person shows up when you open
+  Music (if it has been a minute), on wake, and within 10 minutes otherwise. Before, favorites were kept 10 minutes and
+  the service buttons and each person's Playlists, Radio, Albums and Artists until the page was reloaded. A new ↻ button on
+  Find music refreshes it right now.
+- Sort Playlists, Radio, Albums and Artists: A–Z, Z–A, Newest, Recently played, Most played, Random (and Year for albums).
+  "Recently played" and "Most played" count plays through Music Assistant, not plays inside the Spotify app.
+- A ⋯ button on every item: Play now, Shuffle, Play next, Add to queue, or Radio (similar music). Tapping the item itself
+  still plays it straight away. Radio only works for services that offer it; otherwise you get a short message.
+- Now Playing has Shuffle and Repeat buttons (repeat cycles off, all, one).
+- Up next (a button next to Favorites in Find music) lists what is queued after the current song. Tap one to jump to it,
+  ▲ ▼ to reorder, ✕ to remove. If it stays empty, Settings > Connection shows what Music Assistant sent back.
+
 ## 1.0.6
 
 - The 3D map card is much lighter. Home Coordinator used to hand the card a fresh copy of every Home Assistant state

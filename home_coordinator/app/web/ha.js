@@ -6,6 +6,7 @@ export class HA extends EventTarget {
     super();
     this.states = {}; this.entities = {}; this.devices = {}; this.areas = []; this.connected = false;
     this._id = 1; this._pending = new Map(); this._ws = null;
+    this.timing = null; this.wakes = [];   // 1.0.7: how the last wakes went, for Settings (see wake())
     this.dev = new URLSearchParams(location.search).has('dev');
   }
 
@@ -27,22 +28,79 @@ export class HA extends EventTarget {
     this._soon = setTimeout(() => { this._soon = null; this._changed(); }, 60);
   }
 
+  // 1.0.7: after the iPad sleeps its connection is usually dead, but the page keeps believing it is open and shows old
+  // data until the browser times out. wake() asks Home Assistant a tiny question (ping); no answer in about 2 seconds
+  // means reconnect now, with no 3 second wait.
+  async wake() {
+    if (this.dev) return;
+    const t0 = performance.now();
+    this.timing = { at: Date.now(), t0, phase: 'checking' };
+    this.wakes.unshift(this.timing); this.wakes.length = Math.min(this.wakes.length, 8);
+    const ok = this._ws && this._ws.readyState === 1 && this.connected && await this._ping(2000);
+    this.timing.checkMs = Math.round(performance.now() - t0);
+    if (ok) { this.timing.phase = 'still connected'; this.dispatchEvent(new Event('timing')); return; }
+    this.timing.phase = 'reconnecting'; this._t0 = t0;
+    this._drop(); this._connect();
+  }
+
+  // The heartbeat while the screen is on: a dead connection is noticed within about 25 seconds, not minutes.
+  async heartbeat() {
+    if (this.dev || !this._ws || this._ws.readyState !== 1 || !this.connected) return;
+    if (!(await this._ping(5000))) { this._drop(); this._connect(); }
+  }
+
+  _ping(ms) {
+    return new Promise((resolve) => {
+      const ws = this._ws, id = this._id++;
+      const done = (v) => { clearTimeout(timer); this._pending.delete(id); resolve(v); };
+      const timer = setTimeout(() => done(false), ms);
+      this._pending.set(id, { resolve: () => done(true), reject: () => done(false) });
+      try { ws.send(JSON.stringify({ type: 'ping', id })); } catch { done(false); }
+    });
+  }
+
+  // Let go of the current socket without waiting for it to say so (a dead one never does).
+  _drop() {
+    clearTimeout(this._retry);
+    const ws = this._ws; this._ws = null;
+    if (ws) { ws.onmessage = ws.onclose = null; try { ws.close(); } catch {} }
+    this.connected = false;
+    for (const p of this._pending.values()) p.reject({ message: 'disconnected' });
+    this._pending.clear();
+  }
+
   _connect() {
+    clearTimeout(this._retry);
     const ws = new WebSocket(new URL('ha', location.href).href.replace(/^http/, 'ws'));
     this._ws = ws;
+    const tStart = this._t0 ?? performance.now(); this._t0 = null;   // wake() sets _t0: the time is counted from the wake
+    const timing = this.timing && this.timing.phase === 'reconnecting' ? this.timing : null;
     ws.onmessage = async (ev) => {
+      if (ws !== this._ws) return;
       const msg = JSON.parse(ev.data);
       if (msg.type === 'ready') {
+        const tReady = performance.now();
         this.connected = true; this.everConnected = true;
-        const [states, ents, devs, areas] = await Promise.all([this.callWS({ type: 'get_states' }),
-          this.callWS({ type: 'config/entity_registry/list' }), this.callWS({ type: 'config/device_registry/list' }),
-          this.callWS({ type: 'config/area_registry/list' }).catch(() => [])]);
+        if (timing) timing.readyMs = Math.round(tReady - tStart);
+        // Only the states are needed to show something; the entity, device and area lists almost never change, so they
+        // are read once and again only if they are old (1.0.7: a reconnect used to download all four every time).
+        const needRegs = !this._regsAt || Date.now() - this._regsAt > 30 * 60 * 1000;
+        const regs = needRegs ? Promise.all([this.callWS({ type: 'config/entity_registry/list' }), this.callWS({ type: 'config/device_registry/list' }),
+          this.callWS({ type: 'config/area_registry/list' }).catch(() => [])]) : null;
+        const states = await this.callWS({ type: 'get_states' });
         this.states = Object.fromEntries(states.map((s) => [s.entity_id, s]));
-        // platform (sonos, music_assistant…), hidden and entity_category help Settings guess what a house has (0.10.0).
-        this.entities = Object.fromEntries(ents.map((e) => [e.entity_id, { entity_id: e.entity_id, device_id: e.device_id, area_id: e.area_id, labels: e.labels || [],
-          platform: e.platform, hidden: !!e.hidden_by, category: e.entity_category || null }]));
-        this.devices = Object.fromEntries(devs.map((d) => [d.id, { id: d.id, area_id: d.area_id }]));
-        this.areas = (areas || []).map((a) => ({ area_id: a.area_id, name: a.name, floor_id: a.floor_id || null }));
+        if (timing) { timing.statesMs = Math.round(performance.now() - tReady); timing.sinceMs = Math.round(performance.now() - tStart); }
+        if (!regs) this._changed();   // states are enough to show something
+        if (regs) {
+          const [ents, devs, areas] = await regs;
+          // platform (sonos, music_assistant…), hidden and entity_category help Settings guess what a house has (0.10.0).
+          this.entities = Object.fromEntries(ents.map((e) => [e.entity_id, { entity_id: e.entity_id, device_id: e.device_id, area_id: e.area_id, labels: e.labels || [],
+            platform: e.platform, hidden: !!e.hidden_by, category: e.entity_category || null }]));
+          this.devices = Object.fromEntries(devs.map((d) => [d.id, { id: d.id, area_id: d.area_id }]));
+          this.areas = (areas || []).map((a) => ({ area_id: a.area_id, name: a.name, floor_id: a.floor_id || null }));
+          this._regsAt = Date.now();
+        }
+        if (ws !== this._ws) return;
         this.callWS({ type: 'subscribe_events', event_type: 'state_changed' }, (e) => {
           const { entity_id, new_state } = e.data;
           // Changed in place: copying every entity on every event was slow on a Pi. (_changed makes a new hass object.)
@@ -50,6 +108,8 @@ export class HA extends EventTarget {
           this._changedSoon();
         });
         this._changed();
+        if (timing) timing.phase = 'reconnected';
+        this.dispatchEvent(new Event('reconnected'));
         return;
       }
       const p = this._pending.get(msg.id);
@@ -59,10 +119,11 @@ export class HA extends EventTarget {
       msg.success === false ? p.reject(msg.error) : p.resolve(msg.result);
     };
     ws.onclose = () => {
-      this.connected = false; this._changed();
+      if (ws !== this._ws) return;
+      this._ws = null; this.connected = false; this._changed();
       for (const p of this._pending.values()) p.reject({ message: 'disconnected' });
       this._pending.clear();
-      setTimeout(() => this._connect(), 3000);   // the hub server or HA restarted: keep trying
+      this._retry = setTimeout(() => this._connect(), 3000);   // the hub server or HA restarted: keep trying
     };
   }
 

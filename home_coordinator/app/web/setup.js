@@ -8,7 +8,7 @@
 import { CONFIG as C, applySettings } from './config.js';
 import { planModule } from './plan.js';
 
-const SECTIONS = [['rooms', 'Rooms'], ['speakers', 'Speakers'], ['climate', 'Climate'], ['doors', 'Doors & power'], ['lists', 'Lists'], ['features', 'Features']];
+const SECTIONS = [['rooms', 'Rooms'], ['speakers', 'Speakers'], ['climate', 'Climate'], ['doors', 'Doors & power'], ['lists', 'Lists'], ['features', 'Features'], ['connection', 'Connection']];
 const STEPS = [
   ['welcome', 'Welcome'], ['rooms', 'Rooms'], ['people', 'People'], ['calendars', 'Calendars'], ['speakers', 'Speakers'],
   ['climate', 'Climate'], ['doors', 'Doors'], ['lists', 'Lists'], ['features', 'Features'], ['done', 'Done'],
@@ -250,7 +250,17 @@ export function setupModule(ctx) {
       <div class="askrow"><input id="skey" type="password" placeholder="Paste the key" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="pill dark" data-act="s-key-save">${S.keyBusy ? 'Testing…' : 'Test and save'}</button></div>
       ${S.keyMsg ? `<div class="fmsg">${esc(S.keyMsg)}</div>` : ''}</div>`;
   }
-  const SECTION = { rooms: roomsSection, speakers: speakersSection, climate: climateSection, doors: doorsSection, lists: listsSection, features: featuresSection };
+  // 1.0.7: how the last few wakes went (see wake() in hub.js), so a slow one can be pinned down.
+  function connectionSection() {
+    const ms = (v) => (typeof v === 'number' ? `${v} ms` : '–');
+    const rows = ha.wakes.map((w) => `<tr><td>${esc(new Date(w.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</td><td>${w.away != null ? `${w.away}s away` : '–'}</td><td>${esc(w.phase)}</td><td>${ms(w.checkMs)}</td><td>${ms(w.readyMs)}</td><td>${ms(w.statesMs)}</td><td>${ms(w.paintMs)}</td></tr>`).join('');
+    const table = ha.wakes.length ? `<table class="wakes"><tr><th>When</th><th>Asleep</th><th>Result</th><th>Check</th><th>Connect</th><th>States</th><th>On screen</th></tr>${rows}</table>`
+      : '<div class="muted">No wakes yet. Let the screen sleep for a minute, wake it, and come back here.</div>';
+    return block('Wake timings', 'What happens each time this screen wakes up: <b>Check</b> asks Home Assistant if the connection is still alive, <b>Connect</b> opens a new one if it was not, <b>States</b> downloads what everything is doing now, and <b>On screen</b> is the total until the page was refreshed.', table)
+      + block('Connection', '', `<div class="muted">${ha.connected ? 'Connected to Home Assistant.' : 'Not connected.'}</div>`)
+      + (ha.debug?.queue ? block('Music queue (for debugging)', 'What Music Assistant sent back for the queue.', `<div class="muted" style="word-break:break-all;font-size:12px">${esc(ha.debug.queue)}</div>`) : '');
+  }
+  const SECTION = { connection: connectionSection, rooms: roomsSection, speakers: speakersSection, climate: climateSection, doors: doorsSection, lists: listsSection, features: featuresSection };
 
   function settingsScreen() {
     if (!S.s) return `${header('Settings')}<div class="later"><div class="card">Waiting for Home Assistant…</div></div>`;

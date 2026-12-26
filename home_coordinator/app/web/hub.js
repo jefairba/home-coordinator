@@ -6,7 +6,7 @@ import { HA, toSecs, fromSecs } from './ha.js';
 import { CONFIG as C } from './config.js';
 import { setupModule } from './setup.js';
 
-const VERSION = '1.0.6';
+const VERSION = '1.0.7';
 const W = 1080, H = 810;
 const TABS = [['today', '☀︎', 'Today'], ['house', '⌂', 'House'], ['calendar', '▦', 'Calendar'], ['music', '♫', 'Music'],
   ['recipes', '❦', 'Recipes'], ['lists', '✓', 'Lists'], ['timers', '◷', 'Timers'], ['settings', '⚙', 'Settings']];
@@ -375,8 +375,8 @@ async function massBrowse(id, type) {
   return mass.tree[key];
 }
 async function massServices() {
-  if (mass.services) return;
-  mass.services = [];
+  if (mass.servicesBusy || (mass.services && Date.now() - (mass.servicesAt || 0) < BROWSE_MS)) return;   // 1.0.7: re-read every 10 minutes
+  mass.servicesBusy = true;
   const root = await massBrowse('', '');
   // The library folders (Artists, Albums…) come first and HA's own media sources last; the services are the
   // Music Assistant folders in between.
@@ -385,23 +385,117 @@ async function massServices() {
   const kids = root.children || [];
   const folders = kids.filter((c) => c.media_content_type === 'folder').map((c) => ({ id: c.media_content_id, type: c.media_content_type, title: c.title, thumb: c.thumbnail }));
   const shelves = LIB_SHELVES.filter(([id]) => kids.some((c) => c.media_content_id === id)).map(([id, title]) => ({ id, type: 'music_assistant', title }));
-  mass.services = [...folders, ...shelves];
-  if (!mass.services.length || root.error) mass.services = null;   // try again on the next render (MA may still be starting)
+  const next = [...folders, ...shelves];
+  if (next.length && !root.error) { mass.services = next; mass.servicesAt = Date.now(); }   // else keep what was there and try again on the next render (MA may still be starting)
+  mass.servicesBusy = false;
   schedule();
 }
 // A library shelf (Playlists, Radio…) for the current person. Home Assistant 2026.12's browse can't be asked as a
 // user, so with a user set the shelves come from get_library instead.
 mass.shelf = {};
 const SHELF_TYPE = { playlists: 'playlist', radio: 'radio', albums: 'album', artists: 'artist' };
+// 1.0.7: sorting. order_by values are Music Assistant's. "Recently played" and "Most played" count plays through Music
+// Assistant, not in the Spotify app. 'name' is Music Assistant's own default order, so it sends no order_by at all.
+const SORTS = [['name', 'A–Z'], ['name_desc', 'Z–A'], ['timestamp_added_desc', 'Newest'], ['last_played_desc', 'Recently played'], ['play_count_desc', 'Most played'], ['random', 'Random']];
+const sortsFor = (id) => (id === 'albums' ? [...SORTS.slice(0, 5), ['year_desc', 'Year'], SORTS[5]] : SORTS);
+mass.sort = localStorage.getItem('hc.musicSort') || 'name';
+const shelfKey = (id) => `${id}|${mass.who}|${mass.sort}`;
 async function massShelf(id) {
-  const key = id + '|' + mass.who;
-  if (mass.shelf[key]) return;
-  mass.shelf[key] = { loading: true };
+  const key = shelfKey(id), cur = mass.shelf[key], sort = mass.sort;
+  if (cur && (cur.loading || Date.now() - cur.at < BROWSE_MS)) return;
+  mass.shelf[key] = { loading: true, items: cur?.items, at: cur?.at || 0 };
+  const ask = (order) => massCall('get_library', { media_type: SHELF_TYPE[id], limit: 500, ...(order && order !== 'name' ? { order_by: order } : {}) });
   try {
-    const r = await massCall('get_library', { media_type: SHELF_TYPE[id], limit: 500 });
-    mass.shelf[key] = { items: r.items || [] };
-  } catch (e) { mass.shelf[key] = { items: [], error: e?.message || "Couldn't open that." }; setTimeout(() => { delete mass.shelf[key]; }, 5000); }
+    let r, note = '';
+    try { r = await ask(sort); }
+    catch (e) { if (sort === 'name') throw e; r = await ask('name'); note = "This list can't be sorted that way, so it's A–Z."; }
+    mass.shelf[key] = { items: r.items || [], at: Date.now(), note };
+  } catch (e) { mass.shelf[key] = { items: cur?.items || [], error: e?.message || "Couldn't open that.", at: Date.now() - BROWSE_MS + 5000 }; }   // try again in 5 s
   schedule();
+}
+// Refresh what Music remembers, so a new Spotify account, favorite or playlist shows up without reloading the page
+// (1.0.7: favorites were kept 10 minutes, the service chips and each person's lists until the page reloaded). Old items
+// stay on screen while the new ones load. Called when Music opens, on wake, and by the ↻ button.
+function massStale(force) {
+  const now = Date.now();
+  if (!force && now - (mass.checkedAt || 0) < 60000) return;
+  mass.checkedAt = now;
+  mass.libFor = {}; mass.servicesAt = 0;
+  for (const n of Object.values(mass.tree)) n.at = 0;
+  for (const n of Object.values(mass.shelf)) n.at = 0;
+  massCfgP = null;
+  massCfg().then((c) => { mass.users = c.users; mass.names = Object.fromEntries(c.who.map((m) => [m.user, m.name])); schedule(); });
+  if (mass.view === 'queue') loadQueue(true);
+  schedule();
+}
+let noteTimer = null;
+function massNote(msg) { mass.note = msg || ''; clearTimeout(noteTimer); if (msg) noteTimer = setTimeout(() => { mass.note = ''; schedule(); }, 6000); schedule(); }
+
+// ---- what to do with an item: play, shuffle, play next, add to queue, radio (1.0.7) -------------------------------
+const HOW = { play: { enqueue: 'replace' }, shuffle: { enqueue: 'replace', shuffle: true }, next: { enqueue: 'next' }, add: { enqueue: 'add' }, radio: { enqueue: 'replace', radio_mode: true } };
+const DONE = { next: 'Will play next', add: 'Added to the queue', radio: 'Playing a radio of similar music', shuffle: 'Shuffling', play: '' };
+async function massPlay(t, how) {
+  const base = { entity_id: musicSel(), media_id: t.media_id, ...(t.media_type ? { media_type: t.media_type } : {}) };
+  try {
+    const user = await massUser(), who = user ? { username: user } : {};
+    if (how === 'shuffle') {
+      // Plays shuffled in one call when Music Assistant takes it, else plays and then turns shuffle on.
+      try { await ha.callService('music_assistant', 'play_media', { ...who, ...base, ...HOW.shuffle }); }
+      catch { await ha.callService('music_assistant', 'play_media', { ...who, ...base, enqueue: 'replace' }); await ha.callService('media_player', 'shuffle_set', { entity_id: base.entity_id, shuffle: true }); }
+    } else await ha.callService('music_assistant', 'play_media', { ...who, ...base, ...HOW[how] });
+    massNote(DONE[how]);
+    setTimeout(() => loadQueue(true), 800);
+  } catch (e) { massNote(how === 'radio' ? "That one can't make a radio." : (e?.message || "Couldn't do that.")); }
+}
+// The item behind a ⋯ or a tap: one shape for library items, search results and provider folders.
+function massTarget(d) {
+  if (d.list === 'browse') {
+    const here = mass.nav[mass.nav.length - 1], c = mass.tree[here?.id]?.children?.[Number(d.i)];
+    return c && { media_id: c.media_content_id, media_type: PLAY_TYPES[c.media_class], name: c.title, sub: '' };
+  }
+  const it = (d.list === 'results' ? mass.results : d.list === 'shelf' ? mass.shelf[shelfKey(mass.nav[0]?.id)]?.items : mass.lib.fav)?.[Number(d.i)];
+  return it && { media_id: it.uri, media_type: it.media_type, name: it.name, sub: it.kind || '' };
+}
+
+// ---- Up next: the speaker's queue, with move, remove and jump (1.0.7) --------------------------------------------
+// music_assistant.get_queue answers with the queue; the reply is read loosely and the raw shape is kept for Settings >
+// Connection, because it was written without a Pi to check it against.
+const queue = { id: null, items: null, cur: null, curId: null, at: 0, busy: false, key: '' };
+async function loadQueue(force) {
+  const id = musicSel();
+  if (!massOn() || !id) return;
+  if (queue.busy) { queue.again = true; return; }
+  if (!force && queue.id === id && Date.now() - queue.at < 5000) return;
+  queue.busy = true; queue.id = id; queue.at = Date.now();
+  try {
+    const r = await ha.callWS({ type: 'call_service', domain: 'music_assistant', service: 'get_queue', service_data: { limit: 60 }, target: { entity_id: id }, return_response: true });
+    const body = r?.response?.[id] || r?.response || {};
+    const list = Array.isArray(body) ? body : (body.items || body.queue_items || []);
+    (ha.debug ||= {}).queue = JSON.stringify(r?.response ?? r).slice(0, 700);
+    queue.items = Array.isArray(list) ? list : null;
+    queue.cur = typeof body.current_index === 'number' ? body.current_index : null;
+    queue.curId = body.current_item?.queue_item_id || null;
+    queue.err = '';
+  } catch (e) { queue.items = null; queue.err = e?.message || "Couldn't read the queue."; (ha.debug ||= {}).queue = 'error: ' + queue.err; }
+  queue.busy = false;
+  if (queue.again) { queue.again = false; setTimeout(() => loadQueue(true), 300); }
+  schedule();
+}
+const qName = (it) => it.name || it.media_item?.name || it.media_item?.title || 'Unknown';
+const qSub = (it) => (it.media_item?.artists || []).map((a) => a.name).join(', ') || it.artist || '';
+function queueView() {
+  if (queue.err) return `<div class="muted hint">Couldn't read the queue: ${esc(queue.err)}</div>`;
+  if (!queue.items) return '<div class="muted hint">Loading the queue…</div>';
+  let at = queue.cur;
+  if (at === null && queue.curId) at = queue.items.findIndex((it) => it.queue_item_id === queue.curId);
+  const rows = queue.items.map((it, i) => [it, i]).filter(([, i]) => at === null || at < 0 || i > at);
+  if (!rows.length) return '<div class="muted hint">Nothing queued after this. Use Play next or Add to queue (the ⋯ on any item).</div>';
+  return `<div class="mlist scroll">${rows.map(([it, i], k) => `<div class="mrow"><button class="mitem" data-act="q-play" data-q="${esc(it.queue_item_id)}"><span><b>${esc(qName(it))}</b><em>${esc(qSub(it))}</em></span></button>
+    <button class="pill sm" data-act="q-move" data-q="${esc(it.queue_item_id)}" data-d="-1" ${k ? '' : 'disabled'}>▲</button><button class="pill sm" data-act="q-move" data-q="${esc(it.queue_item_id)}" data-d="1" ${k < rows.length - 1 ? '' : 'disabled'}>▼</button><button class="pill sm" data-act="q-del" data-q="${esc(it.queue_item_id)}">✕</button></div>`).join('')}</div>`;
+}
+async function queueDo(svc, data) {
+  try { await ha.callService('music_assistant', svc, { entity_id: musicSel(), ...data }); } catch (e) { massNote(e?.message || "Couldn't do that."); }
+  setTimeout(() => loadQueue(true), 500);
 }
 async function massFavorites() {
   if (Date.now() - (mass.libFor.fav || 0) < BROWSE_MS) return;
@@ -427,34 +521,39 @@ async function massFavorites() {
 const itemSub = (it) => [it.kind, (it.artists || []).map((a) => a.name).join(', ')].filter(Boolean).join(' · ');
 function itemBtn(it, i, list) {
   const img = it.image ? ` style="background-image:url('${esc(it.image)}')"` : '';
-  return `<button class="mitem" data-act="m-play" data-list="${list}" data-i="${i}"><i class="mimg"${img}></i><span><b>${esc(it.name)}</b><em>${esc(itemSub(it))}</em></span></button>`;
+  return `<div class="mrow"><button class="mitem" data-act="m-play" data-list="${list}" data-i="${i}"><i class="mimg"${img}></i><span><b>${esc(it.name)}</b><em>${esc(itemSub(it))}</em></span></button><button class="pill sm mmore" data-act="m-more" data-list="${list}" data-i="${i}">⋯</button></div>`;
 }
 const PLAY_TYPES = { playlist: 'playlist', album: 'album', artist: 'artist', track: 'track' };
 function browseRow(c, i) {
   const img = c.thumbnail ? ` style="background-image:url('${esc(c.thumbnail)}')"` : '';
   const open = c.can_expand && (!c.can_play || c.media_content_type === 'folder');
-  return `<button class="mitem" data-act="${open ? 'm-open' : 'm-bplay'}" data-i="${i}"><i class="mimg"${img}></i><span><b>${esc(c.title)}</b><em>${open ? 'Open ›' : ''}</em></span></button>`;
+  return `<div class="mrow"><button class="mitem" data-act="${open ? 'm-open' : 'm-bplay'}" data-i="${i}"><i class="mimg"${img}></i><span><b>${esc(c.title)}</b><em>${open ? 'Open ›' : ''}</em></span></button>${c.can_play ? `<button class="pill sm mmore" data-act="m-more" data-list="browse" data-i="${i}">⋯</button>` : ''}</div>`;
 }
 function massFind(names) {
-  if (!mass.services) massServices();
+  massServices();
   const chips = [`<button class="pill sm ${mass.view === 'fav' ? 'on' : ''}" data-act="m-fav-view">★ Favorites</button>`,
     ...(mass.services || []).map((sv, i) => `<button class="pill sm ${mass.view === 'browse' && mass.nav[0]?.id === sv.id ? 'on' : ''}" data-act="m-svc" data-i="${i}">${esc(sv.title)}</button>`),
-    `<button class="pill sm ${mass.view === 'search' ? 'on' : ''}" data-act="m-search-view">🔍</button>`].join('');
+    `<button class="pill sm ${mass.view === 'search' ? 'on' : ''}" data-act="m-search-view">🔍</button>`,
+    `<button class="pill sm ${mass.view === 'queue' ? 'on' : ''}" data-act="m-queue-view">☰ Up next</button>`].join('');
   let body;
   if (mass.view === 'search') {
     const box = `<div class="askrow"><input id="msearch" placeholder="Songs, artists, playlists, radio…" autocomplete="off" value="${esc(mass.q)}"><button class="pill dark" data-act="m-search">Search</button></div>`;
     body = box + (mass.busy ? '<div class="muted hint">Searching…</div>' : mass.results ? `${mass.msg ? `<div class="muted hint">${esc(mass.msg)}</div>` : ''}<div class="mlist scroll">${mass.results.map((it, i) => itemBtn(it, i, 'results')).join('')}</div>` : '');
+  } else if (mass.view === 'queue') {
+    if (!queue.items && !queue.err) loadQueue(true);
+    body = queueView();
   } else if (mass.view === 'browse' && mass.nav.length === 1 && mass.who && SHELF_TYPE[mass.nav[0].id] && mass.nav[0].type === 'music_assistant') {
-    const sh = mass.shelf[mass.nav[0].id + '|' + mass.who];
-    if (!sh) massShelf(mass.nav[0].id);
+    const id = mass.nav[0].id, sh = mass.shelf[shelfKey(id)];
+    massShelf(id);   // re-reads when older than 10 minutes, showing the old items meanwhile
     const items = sh?.items || [];
-    const kind = { playlists: 'Playlist', radio: 'Radio', albums: 'Album', artists: 'Artist' }[mass.nav[0].id];
-    body = !sh || sh.loading ? '<div class="muted hint">Loading…</div>' : sh.error ? `<div class="muted hint">${esc(sh.error)}</div>`
+    const kind = { playlists: 'Playlist', radio: 'Radio', albums: 'Album', artists: 'Artist' }[id];
+    const sorts = `<div class="mtabs msort"><span class="muted">Sort</span>${sortsFor(id).map(([k, n]) => `<button class="pill sm ${mass.sort === k ? 'on' : ''}" data-act="m-sort" data-k="${k}">${n}</button>`).join('')}</div>`;
+    body = sorts + (!sh || (sh.loading && !sh.items) ? '<div class="muted hint">Loading…</div>' : sh.error && !items.length ? `<div class="muted hint">${esc(sh.error)}</div>`
       : !items.length ? '<div class="muted hint">Nothing here.</div>'
-      : `<div class="mlist scroll">${items.map((it, i) => itemBtn({ ...it, kind }, i, 'shelf')).join('')}</div>`;
+      : `${sh.note ? `<div class="muted hint">${esc(sh.note)}</div>` : ''}<div class="mlist scroll">${items.map((it, i) => itemBtn({ ...it, kind }, i, 'shelf')).join('')}</div>`);
   } else if (mass.view === 'browse' && mass.nav.length) {
     const here = mass.nav[mass.nav.length - 1], node = mass.tree[here.id];
-    if (!node) massBrowse(here.id, here.type);
+    massBrowse(here.id, here.type);   // re-reads when older than 10 minutes
     const crumbs = mass.nav.length > 1 ? `<button class="pill sm" data-act="m-back">‹ ${esc(mass.nav[mass.nav.length - 2].title)}</button> <b class="mhere">${esc(here.title)}</b>` : '';
     const kids = node?.children || [];
     body = `${crumbs ? `<div class="mcrumbs">${crumbs}</div>` : ''}${!node || (node.loading && !kids.length) ? '<div class="muted hint">Loading…</div>'
@@ -467,7 +566,7 @@ function massFind(names) {
       : `<div class="mlist scroll">${items.map((it, i) => itemBtn({ ...it, kind: it.media_type === 'radio' ? 'Radio' : it.media_type === 'album' ? 'Album' : 'Playlist' }, i, 'fav')).join('')}</div>`;
   }
   const who = mass.users.length > 1 ? `<div class="mtabs mwho"><span class="muted">Listening as</span>${mass.users.map((u) => `<button class="pill sm ${u === mass.who ? 'on' : ''}" data-act="m-who" data-u="${esc(u)}">${esc(whoName(u))}</button>`).join('')}</div>` : '';
-  return `<div class="card mfind"><h3>Find music</h3>${who}<div class="mtabs">${chips}</div>${body}<div class="muted hint">Plays on ${esc(names)}.</div></div>`;
+  return `<div class="card mfind"><h3>Find music <button class="pill sm mrefresh" data-act="m-refresh" title="Look for new playlists, favorites and accounts">↻</button></h3>${who}<div class="mtabs">${chips}</div>${mass.note ? `<div class="fmsg mnote">${esc(mass.note)}</div>` : ''}${body}<div class="muted hint">Plays on ${esc(names)}.</div></div>`;
 }
 
 function musicSel() {
@@ -507,10 +606,12 @@ function musicScreen() {
   const vol = typeof a.volume_level === 'number' ? Math.round(a.volume_level * 100) : null;
   const spks = speakerList();
   const nplaying = spks.filter(([id]) => playing(st(id))).length;
+  if (massOn()) { const qk = `${sel}|${a.media_content_id || ''}|${a.media_title || ''}|${s?.state}`; if (qk !== queue.key) { queue.key = qk; if (mass.view === 'queue') loadQueue(true); } }
   const now = `<div class="card np2"><h3>Now playing · ${esc(names)}</h3>
     <div class="np"><div class="art big"${on ? art : ''}></div><div class="nptext"><b>${esc(title)}</b><span class="muted">${esc(sub)}</span><span class="muted">${esc(app)}</span>
       ${pos ? `<div class="prog"><i style="width:${(100 * pos[0] / pos[1]).toFixed(1)}%"></i></div><div class="pt"><span>${mmss(Math.round(pos[0]))}</span><span>${mmss(Math.round(pos[1]))}</span></div>` : ''}</div></div>
     <div class="ctl"><button class="pill" data-act="m-media" data-svc="media_previous_track">${ICON.media_previous_track}</button><button class="pill" data-act="m-media" data-svc="media_play_pause">${ICON.media_play_pause}</button><button class="pill" data-act="m-media" data-svc="media_next_track">${ICON.media_next_track}</button><button class="pill" data-act="m-vol" data-id="${sel}" data-d="-0.05">−</button><button class="pill" data-act="m-vol" data-id="${sel}" data-d="0.05">＋</button></div>
+    ${on && massOn() && (a.shuffle !== undefined || a.repeat !== undefined) ? `<div class="ctl"><button class="pill ${a.shuffle ? 'on' : ''}" data-act="m-shuffle">🔀 Shuffle ${a.shuffle ? 'on' : 'off'}</button><button class="pill ${a.repeat && a.repeat !== 'off' ? 'on' : ''}" data-act="m-repeat">🔁 Repeat ${esc(a.repeat || 'off')}</button></div>` : ''}
     ${vol !== null ? `<div class="muted volnote">Volume ${vol}${group.length > 1 ? ' · each speaker\'s volume is on the right' : ''}</div>` : ''}</div>`;
   const apps = !(C.musicApps || []).length ? '' : `<div class="card"><h3>Open an app</h3><div class="apps">${(C.musicApps || []).map(([n, url, color]) => `<a class="appbtn" href="${esc(url)}" style="background:${esc(color)}">${esc(n)}</a>`).join('')}</div>
     <div class="muted hint">Opens the app on this tablet to search and browse. Send it to a speaker with AirPlay or Spotify Connect, then come back here.</div></div>`;
@@ -949,6 +1050,8 @@ function sheetHtml() {
   if (sheet.kind === 'timer') return `<div class="sheet" data-act="sheet-close"><div class="card" data-stop><h3>New timer</h3>
     <input id="tname" placeholder="What's it for? (Pasta, Oven…)" autocomplete="off">
     <div class="btns">${[1, 3, 5, 8, 10, 12, 15, 20, 30, 45, 60].map((m) => `<button class="pill" data-act="timer-start" data-min="${m}">${m} min</button>`).join('')}</div></div></div>`;
+  if (sheet.kind === 'm-act') return `<div class="sheet" data-act="sheet-close"><div class="card" data-stop><h3>${esc(sheet.t.name)}</h3><div class="muted">${esc(sheet.t.sub || '')}</div>
+    <div class="stack"><button class="pill dark" data-act="m-do" data-how="play">▶ Play now</button><button class="pill" data-act="m-do" data-how="shuffle">🔀 Shuffle</button><button class="pill" data-act="m-do" data-how="next">⏭ Play next</button><button class="pill" data-act="m-do" data-how="add">＋ Add to queue</button><button class="pill" data-act="m-do" data-how="radio">📻 Radio: similar music</button></div></div></div>`;
   if (sheet.kind === 'event') return eventSheet(sheet.e, sheet.data);
   if (sheet.kind.startsWith('f-')) return familySheet();
   if (sheet.kind.startsWith('s-')) return setup.sheetHtml(sheet);
@@ -1032,7 +1135,7 @@ stage.addEventListener('click', async (ev) => {
   if (d.act.startsWith('f-') && await familyTap(d)) return;
   if ((d.act.startsWith('s-') || d.act.startsWith('p-')) && await setup.tap(d)) return;
   switch (d.act) {
-    case 'tab': tab = d.tab; if (tab === 'house') houseView = 'map'; if (tab === 'calendar') { cal.offset = 0; loadCalendar(0); } if (tab === 'lists') { lists.sel = null; await loadList(todoLists()[0]); } render(); break;
+    case 'tab': tab = d.tab; if (tab === 'house') houseView = 'map'; if (tab === 'calendar') { cal.offset = 0; loadCalendar(0); } if (tab === 'lists') { lists.sel = null; await loadList(todoLists()[0]); } if (tab === 'music') massStale(); render(); break;
     case 'r-ask': chatSay(document.getElementById('rask')?.value.trim()); break;
     case 'r-suggest': chatSay(d.q); break;
     case 'r-say': { const el = document.getElementById('rsay'); const v = el?.value.trim(); if (v) { el.value = ''; chatSay(v); } break; }
@@ -1073,18 +1176,18 @@ stage.addEventListener('click', async (ev) => {
       break;
     }
     case 'm-back': mass.nav.pop(); render(); break;
-    case 'm-bplay': {
-      const here = mass.nav[mass.nav.length - 1], c = mass.tree[here?.id]?.children?.[Number(d.i)];
-      if (c) massUser().then((user) => ha.callService('music_assistant', 'play_media', { ...(user ? { username: user } : {}), entity_id: musicSel(), media_id: c.media_content_id, ...(PLAY_TYPES[c.media_class] ? { media_type: PLAY_TYPES[c.media_class] } : {}), enqueue: 'replace' }))
-        .catch((e) => { mass.msg = e?.message || "Couldn't play that."; render(); });
-      break;
-    }
-    case 'm-play': {
-      const it = (d.list === 'results' ? mass.results : d.list === 'shelf' ? mass.shelf[mass.nav[0]?.id + '|' + mass.who]?.items : mass.lib.fav)?.[Number(d.i)];
-      if (it) massUser().then((user) => ha.callService('music_assistant', 'play_media', { ...(user ? { username: user } : {}), entity_id: musicSel(), media_id: it.uri, media_type: it.media_type, enqueue: 'replace' }))
-        .catch((e) => { mass.msg = e?.message || "Couldn't play that."; render(); });
-      break;
-    }
+    case 'm-bplay': { const t = massTarget({ list: 'browse', i: d.i }); if (t) massPlay(t, 'play'); break; }
+    case 'm-play': { const t = massTarget(d); if (t) massPlay(t, 'play'); break; }
+    case 'm-more': { const t = massTarget(d); if (t) { sheet = { kind: 'm-act', t }; render(); } break; }
+    case 'm-do': { const t = sheet?.t; sheet = null; render(); if (t) massPlay(t, d.how); break; }
+    case 'm-sort': mass.sort = d.k; localStorage.setItem('hc.musicSort', d.k); render(); break;
+    case 'm-refresh': massStale(true); massNote('Looking for new music…'); break;
+    case 'm-queue-view': mass.view = 'queue'; mass.nav = []; loadQueue(true); render(); break;
+    case 'q-play': queueDo('play_queue_item', { queue_item_id: d.q }); break;
+    case 'q-move': queueDo('move_queue_item', { queue_item_id: d.q, shift: Number(d.d) }); break;
+    case 'q-del': queueDo('remove_queue_item', { queue_item_id: d.q }); break;
+    case 'm-shuffle': ha.callService('media_player', 'shuffle_set', { entity_id: musicSel(), shuffle: !st(musicSel())?.attributes.shuffle }); break;
+    case 'm-repeat': { const cur = st(musicSel())?.attributes.repeat || 'off'; ha.callService('media_player', 'repeat_set', { entity_id: musicSel(), repeat: { off: 'all', all: 'one', one: 'off' }[cur] || 'off' }); break; }
     case 'list-open': lists.sel = d.eid; await loadList(d.eid); render(); break;
     case 'list-toggle': {
       const it = (lists.items[d.eid] || []).find((i) => i.uid === d.uid);
@@ -1188,7 +1291,35 @@ async function keepAwake() {
   if (lock || !('wakeLock' in navigator)) return;
   try { lock = await navigator.wakeLock.request('screen'); lock.addEventListener('release', () => { lock = null; }); } catch { /* needs a tap first */ }
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); wake(); } else hiddenAt = Date.now(); });
+
+// ---- waking up (1.0.7) -------------------------------------------------------------------------------------
+// iPadOS freezes the page while the screen is off, so nothing refreshed in the background. The moment the page is
+// shown again: check the connection to Home Assistant (reconnect straight away if it died), and re-read everything
+// that is only read on a timer. The last few wakes are timed (Settings > Connection) so a slow one can be pinned down.
+let lastWake = 0, hiddenAt = 0, lastSeen = Date.now();
+async function wake(gapMs) {
+  if (ha.dev || Date.now() - lastWake < 2000) return;
+  lastWake = Date.now();
+  const gap = gapMs ?? Date.now() - (hiddenAt || lastSeen); hiddenAt = 0;
+  if (gap < 15000) return;   // just a tab switch: nothing went stale
+  const t = performance.now();
+  const checked = ha.wake();
+  loadCalendar(0, true); if (cal.offset) loadCalendar(cal.offset, true);
+  loadForecast().then(schedule);
+  massStale(true);
+  const timing = ha.timing;
+  await checked;
+  const once = () => { loadGroceries().then(schedule); if (tab === 'lists' && lists.sel) loadList(lists.sel).then(schedule); };
+  if (ha.connected) once(); else ha.addEventListener('reconnected', once, { once: true });
+  const done = () => requestAnimationFrame(() => { if (timing) { timing.paintMs = Math.round(performance.now() - t); timing.away = Math.round(gap / 1000); } schedule(); });
+  if (ha.connected && timing?.phase !== 'reconnecting') done(); else ha.addEventListener('reconnected', done, { once: true });
+}
+// "How long was the page asleep": the clock keeps ticking once a second while it runs, and stops while it is frozen.
+setInterval(() => { const stalled = Date.now() - lastSeen > 15000; if (stalled && !hiddenAt) wake(Date.now() - lastSeen); lastSeen = Date.now(); }, 1000);   // timers pause while asleep; a long gap means it was
+addEventListener('pageshow', (e) => { if (e.persisted) { lastSeen = 0; hiddenAt = 0; wake(); } });
+addEventListener('online', () => { lastSeen = 0; hiddenAt = 0; wake(); });
+setInterval(() => { if (document.visibilityState === 'visible') ha.heartbeat(); }, 20000);
 
 // ---- start -------------------------------------------------------------------------------------------------
 const setup = setupModule({ ha, esc, header, render, schedule, postJson, houseOs, stage,

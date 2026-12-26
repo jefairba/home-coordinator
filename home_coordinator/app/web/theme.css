@@ -345,3 +345,14 @@ a.pill{text-decoration:none}
 .pview .plan .proom rect{fill:var(--row);stroke:var(--muted);stroke-width:.07;stroke-opacity:.6}
 .pview .plan .proom.lit rect{fill:#FFE7A8;stroke:var(--amber);stroke-opacity:1}
 .pview .plan .pdev>circle{stroke-width:.08}
+
+/* 1.0.7: music item menu, sort chips, up next, wake timings */
+.mrow{display:flex;gap:6px;align-items:stretch}.mrow .mitem{flex:1;min-width:0}.mrow .pill.sm{align-self:center;background:var(--row)}
+.mrow .pill.sm[disabled]{opacity:.3}
+.mmore{font-size:20px;padding:6px 14px}
+.msort{align-items:center}.msort .muted{font-size:14px;margin-right:4px}
+.mrefresh{float:right;background:var(--row);font-size:16px;padding:2px 10px}
+.mnote{margin:0 0 8px}
+.ctl .pill.on{background:var(--amber);color:var(--panel)}
+.ctl .pill{font-size:15px}
+table.wakes{border-collapse:collapse;width:100%;font-size:14px}.wakes th,.wakes td{text-align:left;padding:6px 8px;border-bottom:1px solid rgba(128,128,128,.25)}.wakes th{color:var(--muted);font-weight:700}

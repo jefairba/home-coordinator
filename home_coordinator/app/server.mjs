@@ -302,7 +302,17 @@ function upgrade(ingress) {
 }
 server.on('upgrade', upgrade(false));
 ingressServer?.on('upgrade', upgrade(true));
+// 1.0.7: an iPad that went to sleep never says goodbye, so its socket (and the Home Assistant connection behind it,
+// which keeps sending every state change into the void) lived on until the network gave up. Ping each browser every
+// 30 seconds and drop the ones that don't answer.
+setInterval(() => {
+  for (const c of wss.clients) {
+    if (c.alive === false) { c.terminate(); continue; }
+    c.alive = false; try { c.ping(); } catch {}
+  }
+}, 30000).unref();
 wss.on('connection', (client) => {
+  client.alive = true; client.on('pong', () => { client.alive = true; });
   const ha = new WebSocket(HA_WS);
   let ready = false;
   const queue = [];
